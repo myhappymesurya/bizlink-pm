@@ -4,6 +4,8 @@ import { createClient } from '@/lib/supabase/client'
 import Navbar from '@/components/Navbar'
 import { logActivity } from '@/lib/activityLog'
 import PanelQuarterlyForm from '@/components/PanelQuarterlyForm'
+import WalkthroughMetalDetectorForm from '@/components/WalkthroughMetalDetectorForm'
+import { WT_SUB_CATEGORY, buildWtRows, wtSaveLabel, type WtAnswers, type WtFrequency } from '@/lib/checklist/walkthroughMetalDetector'
 import { PANEL_QUARTERLY, buildPanelRows, emptyPanelState, type PanelFormState } from '@/lib/checklist/panelListrikQuarterly'
 
 const CHECKLIST_ITEMS: Record<string, string[]> = {
@@ -354,6 +356,7 @@ const FREQ_OPTIONS: Record<string, string[]> = {
   'Pompa Booster': ['Daily', 'Monthly', 'Quarterly', 'Annually'],
   'Pompa Pemadam Kebakaran': ['Daily', 'Bi Weekly', 'Monthly', 'Bi Annually', 'Annually'],
   'Panel Listrik': ['Monthly', 'Quarterly'],
+  'Walkthrough Metal Detector': ['Weekly', 'Monthly', 'Quarterly', 'Annually'],
 }
 
 const CATEGORIES = [
@@ -367,6 +370,7 @@ const CATEGORIES = [
   'Pompa Distribusi CT 2 Cell', 'Pompa Distribusi CT 1 Cell',
   'Pompa Supply CT', 'Pompa Booster',
   'Pompa Pemadam Kebakaran',
+  'Walkthrough Metal Detector',
 ]
 
 type Asset = {
@@ -400,6 +404,7 @@ export default function ChecklistPage() {
   const [saved, setSaved] = useState(false)
   const [catatan, setCatatan] = useState('')
   const [panel, setPanel] = useState<PanelFormState>(emptyPanelState())
+  const [wt, setWt] = useState<WtAnswers>({})
 
   const [spareparts, setSpareparts] = useState<Sparepart[]>([])
   const [noPartUsed, setNoPartUsed] = useState(false)
@@ -413,7 +418,7 @@ export default function ChecklistPage() {
     loadAssets()
   }, [category])
 
-  useEffect(() => { setChecks({}) }, [frequency])
+    useEffect(() => { setChecks({}); setWt({}) }, [frequency])
 
   useEffect(() => {
     const a = assets.find(x => x.id === selectedAsset)
@@ -443,6 +448,7 @@ export default function ChecklistPage() {
       .eq('sub_category', category).order('id')
     setAssets(data || [])
     setSelectedAsset('')
+    setWt({})
     setChecks({})
   }
 
@@ -481,6 +487,10 @@ export default function ChecklistPage() {
   const panelRows = buildPanelRows(panel)
   const panelDone = panelRows.every(r => r.result !== 'EMPTY')
   const panelAllOk = panelRows.every(r => r.result === 'OK')
+  const isWalkthrough = category === WT_SUB_CATEGORY
+  const wtRows = isWalkthrough ? buildWtRows(frequency, wt) : []
+  const wtDone = wtRows.length > 0 && wtRows.every(r => r.result !== 'EMPTY')
+  const wtAllOk = wtRows.length > 0 && wtRows.every(r => r.result === 'OK')
 
   const validPartRows = partUsages.filter(r => r.sparepart_id && parseFloat(r.quantity) > 0)
   const sparepartsValid = noPartUsed || validPartRows.length > 0
@@ -488,6 +498,7 @@ export default function ChecklistPage() {
   async function handleSubmit() {
     if (!selectedAsset) return alert('Pilih unit terlebih dahulu')
     if (isPanelQuarterly && !panelDone) return alert('Lengkapi arus nominal (In) dan semua nilai pengukuran')
+    if (isWalkthrough && !wtDone) return alert('Lengkapi semua item: pilih OK/NOK, isi angka, dan isi teks yang wajib')
     if (isFreqBased && !frequency) return alert('Pilih frekuensi terlebih dahulu')
     if (!sparepartsValid) return alert('Pilih sparepart yang dipakai, atau centang "Tidak ada sparepart dipakai"')
 
@@ -502,9 +513,13 @@ export default function ChecklistPage() {
     const mechanicalCats = ['Air Compressor','Air Dryer','Pompa Distribusi CT 2 Cell','Pompa Distribusi CT 1 Cell','Pompa Supply CT','Pompa Booster']
     const cat = fireSafetyCats.includes(category) ? 'Fire Safety'
       : electricalCats.includes(category) ? 'Electrical'
-      : mechanicalCats.includes(category) ? 'Mechanical' : 'HVAC'
+      : mechanicalCats.includes(category) ? 'Mechanical'
+      : category === WT_SUB_CATEGORY ? 'Metal Detector'
+      : 'HVAC'
 
-      const isOk = isPanelQuarterly ? (panelAllOk && !catatan) : (allChecked && !catatan)
+      const isOk = isPanelQuarterly ? (panelAllOk && !catatan)
+        : isWalkthrough ? (wtAllOk && !catatan)
+        : (allChecked && !catatan)
       const { data: sub, error } = await supabase.from('checklist_submissions').insert({
       asset_id: selectedAsset,
       user_id: (await supabase.auth.getUser()).data.user?.id,
@@ -521,7 +536,14 @@ export default function ChecklistPage() {
     }).select().single()
 
     if (!error && sub) {
-      const itemRows = isPanelQuarterly
+      const itemRows = isWalkthrough
+        ? wtRows.map(r => ({
+            submission_id: sub.id, label: wtSaveLabel(r), result: r.result,
+            item_key: r.item.id, value: r.value, unit: r.item.unit ?? null,
+            limit_text: r.item.limit_text ?? null, limit_min: r.min,
+            limit_max: r.max, template_version: 1,
+          }))
+        : isPanelQuarterly
         ? panelRows.map(r => ({
             submission_id: sub.id, label: r.label, result: r.result,
             item_key: r.item.id, value: r.value, unit: r.item.unit ?? null,
@@ -586,7 +608,7 @@ export default function ChecklistPage() {
     setNoPartUsed(false)
     setPartUsages([{ sparepart_id: '', quantity: '' }])
     setSaved(true)
-    setTimeout(() => { setSaved(false); setChecks({}); setSelectedAsset('') }, 2500)
+    setTimeout(() => { setSaved(false); setChecks({}); setWt({}); setSelectedAsset('') }, 2500)
   }
 
   const card: React.CSSProperties = {
@@ -681,7 +703,9 @@ export default function ChecklistPage() {
           </div>
         </div>
 
-        {isPanelQuarterly ? (
+        {isWalkthrough ? (
+          <WalkthroughMetalDetectorForm frequency={frequency as WtFrequency} answers={wt} onChange={setWt} />
+        ) : isPanelQuarterly ? (
           <PanelQuarterlyForm state={panel} onChange={setPanel} />
         ) : (
         <div style={card}>
